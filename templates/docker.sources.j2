@@ -1,0 +1,5 @@
+Types: deb
+URIs: {{ docker_apt_uri }}
+Suites: {{ docker_apt_suite }}
+Components: {{ docker_apt_components | join(' ') }}
+Signed-By: {{ docker_apt_keyring }}

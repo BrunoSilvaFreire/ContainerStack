@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+exec /usr/local/bin/nerdctl \
+  --namespace k8s.io \
+  build \
+  --buildkit-host unix://{{ buildkit_socket_path }} \
+  "$@"
+

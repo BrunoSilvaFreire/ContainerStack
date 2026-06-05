@@ -1,0 +1,387 @@
+---
+- name: Install container stack
+  hosts: container_stack
+  become: true
+  gather_facts: true
+
+  handlers:
+    - name: Restart containerd
+      ansible.builtin.systemd:
+        name: containerd
+        state: restarted
+
+    - name: Reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: Restart k3s
+      ansible.builtin.systemd:
+        name: k3s
+        state: restarted
+
+    - name: Restart k3s-image-pinner
+      ansible.builtin.systemd:
+        name: k3s-image-pinner
+        state: restarted
+
+  tasks:
+    - name: Check for user override file
+      ansible.builtin.stat:
+        path: override.yml
+      register: override_file
+
+    - name: Load user overrides
+      ansible.builtin.include_vars:
+        file: override.yml
+      when: override_file.stat.exists
+
+    - name: Assert supported Debian amd64 host
+      ansible.builtin.assert:
+        that:
+          - ansible_facts["system"] == "Linux"
+          - ansible_facts["os_family"] == "Debian"
+          - ansible_facts["architecture"] == "x86_64"
+        fail_msg: "This playbook currently supports Debian-family Linux x86_64 only."
+
+    - name: Install base host prerequisites
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - curl
+          - iptables
+          - tar
+        state: present
+        update_cache: true
+
+    - name: Ensure containerd configuration directory exists
+      ansible.builtin.file:
+        path: /etc/containerd
+        state: directory
+        mode: "0755"
+
+    - name: Ensure APT keyring directory exists
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
+
+    - name: Install Docker APT signing key
+      ansible.builtin.get_url:
+        url: "{{ docker_apt_key_url }}"
+        dest: "{{ docker_apt_keyring }}"
+        mode: "0644"
+
+    - name: Install Docker APT source
+      ansible.builtin.template:
+        src: templates/docker.sources.j2
+        dest: "{{ docker_apt_source_file }}"
+        mode: "0644"
+      register: docker_apt_source
+
+    - name: Refresh apt cache after Docker source changes
+      ansible.builtin.apt:
+        update_cache: true
+      when: docker_apt_source.changed
+
+    - name: Install container runtime dependency packages
+      ansible.builtin.apt:
+        name:
+          - containernetworking-plugins
+          - runc
+        state: present
+
+    - name: Install containerd from Docker apt repository
+      ansible.builtin.apt:
+        name: containerd.io
+        state: present
+
+    - name: Enable and start containerd
+      ansible.builtin.systemd:
+        name: containerd
+        enabled: true
+        state: started
+
+    - name: Check for containerd config
+      ansible.builtin.stat:
+        path: "{{ containerd_config_file }}"
+      register: containerd_config
+
+    - name: Install baseline containerd config when missing
+      ansible.builtin.template:
+        src: templates/containerd-config.toml.j2
+        dest: "{{ containerd_config_file }}"
+        mode: "0644"
+      when: not containerd_config.stat.exists
+      notify: Restart containerd
+
+    - name: Ensure containerd imports drop-in configuration
+      ansible.builtin.lineinfile:
+        path: "{{ containerd_config_file }}"
+        regexp: '^imports = '
+        line: "imports = ['{{ containerd_dropin_dir }}/*.toml']"
+        insertafter: '^disabled_plugins = \[\]$'
+      notify: Restart containerd
+
+    - name: Check installed nerdctl version
+      ansible.builtin.command: "{{ nerdctl_install_dir }}/nerdctl --version"
+      register: nerdctl_version_cmd
+      changed_when: false
+      failed_when: false
+
+    - name: Download nerdctl release archive
+      ansible.builtin.get_url:
+        url: "{{ nerdctl_download_url }}"
+        dest: "/tmp/{{ nerdctl_archive }}"
+        mode: "0644"
+      when: nerdctl_version_cmd.rc != 0 or ('nerdctl version ' ~ nerdctl_version) not in nerdctl_version_cmd.stdout
+
+    - name: Install nerdctl binaries
+      ansible.builtin.unarchive:
+        src: "/tmp/{{ nerdctl_archive }}"
+        dest: "{{ nerdctl_install_dir }}"
+        remote_src: true
+      when: nerdctl_version_cmd.rc != 0 or ('nerdctl version ' ~ nerdctl_version) not in nerdctl_version_cmd.stdout
+
+    - name: Download BuildKit release archive
+      ansible.builtin.get_url:
+        url: "{{ buildkit_download_url }}"
+        dest: "/tmp/{{ buildkit_archive }}"
+        checksum: "{{ buildkit_checksum }}"
+        mode: "0644"
+
+    - name: Install BuildKit binaries
+      ansible.builtin.unarchive:
+        src: "/tmp/{{ buildkit_archive }}"
+        dest: /usr/local
+        remote_src: true
+
+    - name: Ensure BuildKit configuration directory exists
+      ansible.builtin.file:
+        path: "{{ buildkit_config_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Install BuildKit configuration (containerd worker)
+      ansible.builtin.template:
+        src: templates/buildkitd.toml.j2
+        dest: "{{ buildkit_config_file }}"
+        mode: "0644"
+      notify: Reload systemd
+
+    - name: Install BuildKit service unit
+      ansible.builtin.template:
+        src: templates/buildkit.service.j2
+        dest: /etc/systemd/system/buildkit.service
+        mode: "0644"
+      notify: Reload systemd
+
+    - name: Install BuildKit socket unit
+      ansible.builtin.template:
+        src: templates/buildkit.socket.j2
+        dest: /etc/systemd/system/buildkit.socket
+        mode: "0644"
+      notify: Reload systemd
+
+    - name: Flush systemd reload
+      ansible.builtin.meta: flush_handlers
+
+    - name: Enable and start BuildKit socket
+      ansible.builtin.systemd:
+        name: buildkit.socket
+        enabled: true
+        state: started
+
+    - name: Start BuildKit service
+      ansible.builtin.systemd:
+        name: buildkit.service
+        state: started
+
+    - name: Ensure containerd drop-in directory exists
+      ansible.builtin.file:
+        path: "{{ containerd_dropin_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Remove legacy containerd drop-in from earlier manual install
+      ansible.builtin.file:
+        path: "{{ containerd_legacy_dropin_file }}"
+        state: absent
+      notify: Restart containerd
+
+    - name: Remove legacy CNI block from containerd main config
+      ansible.builtin.replace:
+        path: "{{ containerd_config_file }}"
+        regexp: "(?ms)^\\[plugins\\.'io\\.containerd\\.cri\\.v1\\.runtime'\\.cni\\]\\n(?:[ \\t].*\\n)*"
+        replace: ''
+      notify: Restart containerd
+
+    - name: Remove legacy runc options block from containerd main config
+      ansible.builtin.replace:
+        path: "{{ containerd_config_file }}"
+        regexp: "(?ms)^\\[plugins\\.'io\\.containerd\\.cri\\.v1\\.runtime'\\.containerd\\.runtimes\\.runc\\.options\\]\\n(?:[ \\t].*\\n)*"
+        replace: ''
+      notify: Restart containerd
+
+    - name: Ensure CRI plugin is enabled in containerd
+      ansible.builtin.replace:
+        path: "{{ containerd_config_file }}"
+        regexp: '^disabled_plugins\s*=\s*\[.*\]$'
+        replace: 'disabled_plugins = []'
+      notify: Restart containerd
+
+    - name: Install containerd drop-in for k3s external runtime
+      ansible.builtin.template:
+        src: templates/containerd-99-container-stack.toml.j2
+        dest: "{{ containerd_dropin_file }}"
+        mode: "0644"
+      notify: Restart containerd
+
+    - name: Install k3s config
+      ansible.builtin.file:
+        path: /etc/rancher/k3s
+        state: directory
+        mode: "0755"
+
+    - name: Write k3s config
+      ansible.builtin.template:
+        src: templates/k3s-config.yaml.j2
+        dest: /etc/rancher/k3s/config.yaml
+        mode: "0644"
+      notify: Restart k3s
+
+    - name: Install k3s
+      ansible.builtin.shell: curl -sfL https://get.k3s.io | sh -s - server
+      args:
+        creates: /usr/local/bin/k3s
+      environment:
+        INSTALL_K3S_CHANNEL: "{{ k3s_channel }}"
+
+    - name: Ensure k3s service is enabled and started
+      ansible.builtin.systemd:
+        name: k3s
+        enabled: true
+        state: started
+
+    - name: Wait for k3s bundled flannel CNI plugin
+      ansible.builtin.wait_for:
+        path: "{{ k3s_flannel_binary }}"
+        state: present
+        timeout: "{{ k3s_wait_timeout }}"
+
+    - name: Wait for flannel subnet state file
+      ansible.builtin.wait_for:
+        path: "{{ k3s_flannel_subnet_env }}"
+        state: present
+        timeout: "{{ k3s_wait_timeout }}"
+
+    - name: Ensure k3s CNI config directory exists
+      ansible.builtin.file:
+        path: "{{ k3s_cni_conf_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Install flannel CNI conflist managed by Ansible
+      ansible.builtin.template:
+        src: templates/10-flannel.conflist.j2
+        dest: "{{ k3s_cni_config_file }}"
+        mode: "0644"
+
+    - name: Restart containerd after k3s networking artifacts exist
+      ansible.builtin.systemd:
+        name: containerd
+        state: restarted
+
+    - name: Restart k3s after containerd restart
+      ansible.builtin.systemd:
+        name: k3s
+        state: restarted
+
+    - name: Wait for k3s API kubeconfig
+      ansible.builtin.wait_for:
+        path: "{{ kubeconfig_source_path }}"
+        state: present
+        timeout: "{{ k3s_wait_timeout }}"
+
+    - name: Install nerdctl helper for k3s namespace builds
+      ansible.builtin.template:
+        src: templates/nerdctl-k3s-build.sh.j2
+        dest: "{{ nerdctl_helper_path }}"
+        mode: "0755"
+
+    - name: Verify BuildKit socket exists
+      ansible.builtin.stat:
+        path: "{{ buildkit_socket_path }}"
+      register: buildkit_socket
+
+    - name: Fail when BuildKit socket is unavailable
+      ansible.builtin.fail:
+        msg: "BuildKit socket {{ buildkit_socket_path }} was not created."
+      when: not buildkit_socket.stat.exists
+
+    - name: Verify containerd CRI is reachable
+      ansible.builtin.command: crictl --runtime-endpoint {{ k3s_runtime_endpoint }} info
+      changed_when: false
+
+    - name: Wait for node to register and become Ready
+      ansible.builtin.command: "{{ k3s_binary | default('/usr/local/bin/k3s') }} kubectl get node {{ ansible_facts['nodename'] }} -o jsonpath={.status.conditions[?(@.type==\"Ready\")].status}"
+      register: k3s_node_ready
+      changed_when: false
+      retries: 30
+      delay: 5
+      until: k3s_node_ready.stdout == "True"
+
+    - name: Ensure user kubeconfig directory exists
+      ansible.builtin.file:
+        path: "{{ kubeconfig_user_dir }}"
+        state: directory
+        owner: "{{ kubeconfig_owner }}"
+        group: "{{ kubeconfig_group }}"
+        mode: "0755"
+
+    - name: Install user kubeconfig from k3s
+      ansible.builtin.copy:
+        src: "{{ kubeconfig_source_path }}"
+        dest: "{{ kubeconfig_user_path }}"
+        remote_src: true
+        owner: "{{ kubeconfig_owner }}"
+        group: "{{ kubeconfig_group }}"
+        mode: "0600"
+
+    - name: Ensure standard kubeconfig symlink points to config.yaml
+      ansible.builtin.file:
+        src: "{{ kubeconfig_user_path }}"
+        dest: "{{ kubeconfig_user_link_path }}"
+        state: link
+        owner: "{{ kubeconfig_owner }}"
+        group: "{{ kubeconfig_group }}"
+
+    - name: Install k3s-image-pinner script
+      ansible.builtin.template:
+        src: templates/k3s-image-pinner.sh.j2
+        dest: /usr/local/bin/k3s-image-pinner.sh
+        mode: "0755"
+      notify: Restart k3s-image-pinner
+
+    - name: Install k3s-image-pinner systemd service
+      ansible.builtin.template:
+        src: templates/k3s-image-pinner.service.j2
+        dest: /etc/systemd/system/k3s-image-pinner.service
+        mode: "0644"
+      notify: Reload systemd
+
+    - name: Flush systemd reload for image pinner
+      ansible.builtin.meta: flush_handlers
+
+    - name: Enable and start k3s-image-pinner service
+      ansible.builtin.systemd:
+        name: k3s-image-pinner
+        enabled: true
+        state: started
+
+    - name: Verify k3s-image-pinner service is running
+      ansible.builtin.command: systemctl is-active k3s-image-pinner
+      register: k3s_image_pinner_active
+      changed_when: false
+      retries: 6
+      delay: 5
+      until: k3s_image_pinner_active.stdout == "active"

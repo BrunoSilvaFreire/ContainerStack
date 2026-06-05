@@ -1,0 +1,48 @@
+#!/bin/bash
+# Automatically pin images from specific registries to prevent kubelet garbage collection
+# This is required because containerd/kubelet do not natively support wildcard whitelists for image GC.
+
+set -u
+
+export PATH="${PATH}:/usr/local/bin:/usr/bin:/bin"
+
+# The runtime endpoint
+ENDPOINT="unix:///run/containerd/containerd.sock"
+SOCKET="/run/containerd/containerd.sock"
+SLEEP_SECONDS=30
+
+log() {
+  echo "k3s-image-pinner: $*" >&2
+}
+
+while true; do
+  if [ ! -S "${SOCKET}" ]; then
+    log "waiting for containerd socket at ${SOCKET}"
+    sleep "${SLEEP_SECONDS}"
+    continue
+  fi
+
+  if ! command -v crictl >/dev/null 2>&1 || ! command -v ctr >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+    log "waiting for crictl, ctr, and jq to be available"
+    sleep "${SLEEP_SECONDS}"
+    continue
+  fi
+
+  # Get all images matching the wildcard prefixes.
+  if ! IMAGES=$(crictl --runtime-endpoint "${ENDPOINT}" images -o json 2>/dev/null | jq -r '.images[].repoTags[]? | select(. | startswith("harbor.lunari.studio/") or startswith("ghcr.io/brunosilvafreire/"))'); then
+    log "unable to list CRI images; retrying"
+    sleep "${SLEEP_SECONDS}"
+    continue
+  fi
+
+  if [ -n "${IMAGES}" ]; then
+    for img in $IMAGES; do
+      # Pin the image in containerd using ctr
+      if ! ctr -a "${SOCKET}" -n k8s.io images label "${img}" io.cri-containerd.pinned=pinned >/dev/null 2>&1; then
+        log "failed to pin ${img}"
+      fi
+    done
+  fi
+
+  sleep "${SLEEP_SECONDS}"
+done

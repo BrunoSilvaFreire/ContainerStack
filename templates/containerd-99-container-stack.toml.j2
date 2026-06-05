@@ -1,0 +1,6 @@
+[plugins.'io.containerd.cri.v1.runtime'.cni]
+  bin_dirs = [{% for dir in k3s_cni_bin_dirs %}'{{ dir }}'{% if not loop.last %}, {% endif %}{% endfor %}]
+  conf_dir = '{{ k3s_cni_conf_dir }}'
+
+[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]
+  SystemdCgroup = false

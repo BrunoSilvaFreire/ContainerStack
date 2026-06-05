@@ -1,0 +1,154 @@
+---
+- name: Uninstall container stack
+  hosts: container_stack
+  become: true
+  gather_facts: false
+
+  handlers:
+    - name: Reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: Restart containerd
+      ansible.builtin.systemd:
+        name: containerd
+        state: restarted
+
+  tasks:
+    - name: Check for user override file
+      ansible.builtin.stat:
+        path: override.yml
+      register: override_file
+
+    - name: Load user overrides
+      ansible.builtin.include_vars:
+        file: override.yml
+      when: override_file.stat.exists
+
+    - name: Stop k3s service when present
+      ansible.builtin.systemd:
+        name: k3s
+        state: stopped
+      failed_when: false
+
+    - name: Run k3s uninstall script when present
+      ansible.builtin.command: /usr/local/bin/k3s-uninstall.sh
+      args:
+        removes: /usr/local/bin/k3s
+      failed_when: false
+
+    - name: Remove k3s config directory
+      ansible.builtin.file:
+        path: /etc/rancher/k3s
+        state: absent
+
+    - name: Remove nerdctl helper
+      ansible.builtin.file:
+        path: "{{ nerdctl_helper_path }}"
+        state: absent
+
+    - name: Remove nerdctl binaries
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /usr/local/bin/nerdctl
+        - /usr/local/bin/containerd-rootless-setuptool.sh
+        - /usr/local/bin/containerd-rootless.sh
+
+    - name: Stop and disable BuildKit service
+      ansible.builtin.systemd:
+        name: buildkit.service
+        enabled: false
+        state: stopped
+      failed_when: false
+
+    - name: Stop and disable BuildKit socket
+      ansible.builtin.systemd:
+        name: buildkit.socket
+        enabled: false
+        state: stopped
+      failed_when: false
+
+    - name: Remove BuildKit systemd units
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/system/buildkit.service
+        - /etc/systemd/system/buildkit.socket
+      notify: Reload systemd
+
+    - name: Remove BuildKit binaries
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /usr/local/bin/buildctl
+        - /usr/local/bin/buildkitd
+        - /usr/local/bin/buildkit-runc
+        - /usr/local/bin/buildkit-cni-bridge
+        - /usr/local/bin/buildkit-cni-firewall
+        - /usr/local/bin/buildkit-cni-host-local
+        - /usr/local/bin/buildkit-cni-loopback
+        - /usr/local/bin/buildkit-qemu-aarch64
+        - /usr/local/bin/buildkit-qemu-arm
+        - /usr/local/bin/buildkit-qemu-i386
+        - /usr/local/bin/buildkit-qemu-ppc64le
+        - /usr/local/bin/buildkit-qemu-riscv64
+        - /usr/local/bin/buildkit-qemu-s390x
+
+    - name: Stop and disable containerd service
+      ansible.builtin.systemd:
+        name: containerd
+        enabled: false
+        state: stopped
+      failed_when: false
+
+    - name: Remove managed containerd drop-ins
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ containerd_dropin_file }}"
+        - "{{ containerd_legacy_dropin_file }}"
+      failed_when: false
+
+    - name: Remove managed k3s flannel CNI config
+      ansible.builtin.file:
+        path: "{{ k3s_cni_config_file }}"
+        state: absent
+      failed_when: false
+
+    - name: Remove managed user kubeconfig files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ kubeconfig_user_link_path }}"
+        - "{{ kubeconfig_user_path }}"
+      failed_when: false
+
+    - name: Remove containerd config
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ containerd_config_file }}"
+
+    - name: Remove runtime dependency packages
+      ansible.builtin.apt:
+        name: "{{ containerd_packages }}"
+        state: absent
+        autoremove: true
+
+    - name: Remove Docker apt source and key
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ docker_apt_source_file }}"
+        - "{{ docker_apt_keyring }}"
+
+    - name: Flush handlers
+      ansible.builtin.meta: flush_handlers

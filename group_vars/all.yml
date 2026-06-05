@@ -1,0 +1,52 @@
+---
+docker_apt_key_url: "https://download.docker.com/linux/debian/gpg"
+docker_apt_keyring: "/etc/apt/keyrings/docker.asc"
+docker_apt_source_file: "/etc/apt/sources.list.d/docker.sources"
+docker_apt_uri: "https://download.docker.com/linux/{{ ansible_distribution | lower }}"
+docker_apt_suite: "{{ ansible_distribution_release | lower }}"
+docker_apt_components:
+  - stable
+
+containerd_packages:
+  - containerd.io
+  - containernetworking-plugins
+  - runc
+
+nerdctl_version: "2.2.0"
+nerdctl_archive: "nerdctl-{{ nerdctl_version }}-linux-amd64.tar.gz"
+nerdctl_download_url: "https://github.com/containerd/nerdctl/releases/download/v{{ nerdctl_version }}/{{ nerdctl_archive }}"
+nerdctl_install_dir: "/usr/local/bin"
+
+buildkit_version: "v0.28.0"
+buildkit_arch: "linux-amd64"
+buildkit_archive: "buildkit-{{ buildkit_version }}.{{ buildkit_arch }}.tar.gz"
+buildkit_download_url: "https://github.com/moby/buildkit/releases/download/{{ buildkit_version }}/{{ buildkit_archive }}"
+buildkit_checksum: "sha256:bc5a158c97c1f7ace1af81c375e8c28bd27e6afeb283fc5b3bfb10777f48fc83"
+buildkit_socket_path: "/run/buildkit/buildkitd.sock"
+buildkit_config_dir: "/etc/buildkit"
+buildkit_config_file: "/etc/buildkit/buildkitd.toml"
+buildkit_containerd_namespace: "k8s.io"
+
+k3s_channel: "stable"
+k3s_runtime_endpoint: "unix:///run/containerd/containerd.sock"
+k3s_cni_bin_dir: "/var/lib/rancher/k3s/data/cni"
+k3s_cni_bin_dirs:
+  - "/var/lib/rancher/k3s/data/cni"
+  - "/usr/lib/cni"
+k3s_cni_conf_dir: "/var/lib/rancher/k3s/agent/etc/cni/net.d"
+k3s_cni_config_file: "/var/lib/rancher/k3s/agent/etc/cni/net.d/10-flannel.conflist"
+k3s_flannel_binary: "/var/lib/rancher/k3s/data/cni/flannel"
+k3s_flannel_subnet_env: "/run/flannel/subnet.env"
+k3s_wait_timeout: 180
+
+containerd_config_file: "/etc/containerd/config.toml"
+containerd_dropin_dir: "/etc/containerd/conf.d"
+containerd_dropin_file: "{{ containerd_dropin_dir }}/99-container-stack.toml"
+containerd_legacy_dropin_file: "{{ containerd_dropin_dir }}/99-k3s-cri.toml"
+nerdctl_helper_path: "/usr/local/bin/nerdctl-k3s-build"
+kubeconfig_source_path: "/etc/rancher/k3s/k3s.yaml"
+kubeconfig_user_dir: "{{ lookup('env', 'HOME') }}/.kube"
+kubeconfig_user_path: "{{ kubeconfig_user_dir }}/config.yaml"
+kubeconfig_user_link_path: "{{ kubeconfig_user_dir }}/config"
+kubeconfig_owner: "{{ lookup('env', 'USER') }}"
+kubeconfig_group: "{{ lookup('env', 'USER') }}"

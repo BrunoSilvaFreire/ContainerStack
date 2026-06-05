@@ -1,0 +1,10 @@
+write-kubeconfig-mode: "0644"
+container-runtime-endpoint: "{{ k3s_runtime_endpoint }}"
+image-service-endpoint: "{{ k3s_runtime_endpoint }}"
+snapshotter: "overlayfs"
+prefer-bundled-bin: true
+service-node-port-range: "1-65535"
+kubelet-arg:
+  - "image-gc-high-threshold=95"
+  - "image-gc-low-threshold=90"
+  - "eviction-hard=memory.available<100Mi,nodefs.available<4Gi,imagefs.available<4Gi"

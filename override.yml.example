@@ -1,0 +1,8 @@
+---
+# Copy to override.yml and uncomment values you want to customize.
+# kubeconfig_owner: "myuser"
+# kubeconfig_user_dir: "/home/myuser/.kube"
+# docker_apt_suite: "bookworm"
+# nerdctl_version: "2.3.0"
+# buildkit_version: "v0.30.0"
+# k3s_channel: "latest"
