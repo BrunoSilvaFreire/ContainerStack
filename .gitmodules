@@ -1,0 +1,3 @@
+[submodule "thirdparty/ContainerStack"]
+	path = thirdparty/ContainerStack
+	url = git@github.com:BrunoSilvaFreire/ContainerStack.git
